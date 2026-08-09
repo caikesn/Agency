@@ -23,3 +23,22 @@ def broker(db: Session) -> Broker:
     db.commit()
     db.refresh(broker)
     return broker
+
+
+class FakeSmsSender:
+    """Records outbound SMS instead of calling Twilio."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str]] = []
+        self.fail = False
+
+    def send(self, to: str, body: str) -> str | None:
+        if self.fail:
+            raise RuntimeError("twilio unavailable")
+        self.sent.append((to, body))
+        return f"SM{len(self.sent):032d}"
+
+
+@pytest.fixture
+def sms() -> FakeSmsSender:
+    return FakeSmsSender()

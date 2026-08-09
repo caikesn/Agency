@@ -15,6 +15,13 @@ logger = logging.getLogger(__name__)
 MISSED_STATUSES = frozenset({"no-answer", "busy", "failed", "canceled"})
 
 
+def _already_texted(db: Session, call_id: str) -> bool:
+    return (
+        db.execute(select(Message).where(Message.call_id == call_id)).scalar_one_or_none()
+        is not None
+    )
+
+
 def _find_or_create_client(db: Session, broker: Broker, phone_number: str) -> Client:
     existing = db.execute(
         select(Client).where(Client.broker_id == broker.id, Client.phone_number == phone_number)
@@ -52,10 +59,7 @@ def handle_call_status(
     ).scalar_one_or_none()
 
     if existing_call is not None:
-        existing_message = db.execute(
-            select(Message).where(Message.call_id == existing_call.id)
-        ).scalar_one_or_none()
-        if existing_message is not None:
+        if _already_texted(db, existing_call.id):
             logger.info("call_status_duplicate sid=%s status=%s", call_sid, call_status)
             return existing_call
 
@@ -69,7 +73,10 @@ def handle_call_status(
             call_status,
         )
         client = db.get(Client, existing_call.client_id)
-        assert client is not None
+        if client is None:
+            raise RuntimeError(
+                f"Call {existing_call.id} references missing client {existing_call.client_id}"
+            )
         phone_number = existing_call.from_number
         existing_call.status = call_status
         existing_call.ended_at = datetime.now(UTC)
@@ -119,28 +126,45 @@ def handle_call_status(
         client.source != "inbound_call",
     )
 
+    # Persist the call regardless of what happens next: the audit trail must
+    # not depend on the text being sendable, and the Message insert below
+    # must be able to roll back on its own without losing this row.
+    db.commit()
+
     if not is_missed:
-        db.commit()
         return call
 
     body = missed_call_body(broker.name, client.full_name)
+
+    # Reserve the right to text this call before texting: the unique
+    # constraint on Message.call_id makes the database the arbiter of which
+    # concurrent delivery gets to send. Flushing before sender.send closes
+    # the double-send window as tightly as possible.
+    message = Message(
+        broker_id=broker.id,
+        client_id=client.id,
+        call_id=call.id,
+        direction="outbound",
+        body=body,
+    )
+    db.add(message)
+    try:
+        db.flush()
+    except IntegrityError:
+        # Another delivery of this call_sid already reserved (or sent) the
+        # text between our existing_message check and this flush.
+        db.rollback()
+        logger.info("call_status_message_race_detected sid=%s", call_sid)
+        return call
+
     try:
         message_sid = sender.send(phone_number, body)
     except Exception:
         logger.exception("sms_send_failed sid=%s to=%s", call_sid, phone_number)
-        db.commit()
+        db.rollback()
         return call
 
-    db.add(
-        Message(
-            broker_id=broker.id,
-            client_id=client.id,
-            call_id=call.id,
-            direction="outbound",
-            body=body,
-            twilio_message_sid=message_sid,
-        )
-    )
+    message.twilio_message_sid = message_sid
     db.commit()
     logger.info("missed_call_text_sent sid=%s message_sid=%s", call_sid, message_sid)
     return call

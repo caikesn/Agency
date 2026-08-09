@@ -171,3 +171,30 @@ def test_duplicate_after_successful_send_still_suppresses_second_text(
     assert len(sms.sent) == 1
     assert len(db.execute(select(Call)).scalars().all()) == 1
     assert len(db.execute(select(Message)).scalars().all()) == 1
+
+
+def test_concurrent_message_insert_race_returns_call_without_second_send(
+    db: Session, broker: Broker, sms, monkeypatch
+) -> None:
+    call = handle_call_status(
+        db, sms, broker=broker, call_sid="CA10", from_number="+15551234567", call_status="no-answer"
+    )
+    assert call is not None
+    assert len(sms.sent) == 1
+    assert len(db.execute(select(Message)).scalars().all()) == 1
+
+    # Simulate a second delivery that raced past the "already texted" check
+    # (the narrow TOCTOU window a true concurrent process could hit) and only
+    # collides with the real unique constraint on Message.call_id when it
+    # tries to flush its own Message row.
+    monkeypatch.setattr("app.services.missed_call._already_texted", lambda db, call_id: False)
+
+    result = handle_call_status(
+        db, sms, broker=broker, call_sid="CA10", from_number="+15551234567", call_status="no-answer"
+    )
+
+    assert result is not None
+    assert result.id == call.id
+    assert len(sms.sent) == 1
+    assert len(db.execute(select(Call)).scalars().all()) == 1
+    assert len(db.execute(select(Message)).scalars().all()) == 1

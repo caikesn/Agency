@@ -38,6 +38,7 @@ create table if not exists messages (
   twilio_message_sid text,
   sent_at            timestamptz not null default now()
 );
+create unique index if not exists messages_call_id_key on messages (call_id);
 
 create table if not exists policies (
   id             text primary key,

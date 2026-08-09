@@ -54,7 +54,7 @@ class Message(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     broker_id: Mapped[str] = mapped_column(String(36), ForeignKey("brokers.id"), nullable=False, index=True)
     client_id: Mapped[str] = mapped_column(String(36), ForeignKey("clients.id"), nullable=False)
-    call_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("calls.id"))
+    call_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("calls.id"), unique=True)
     direction: Mapped[str] = mapped_column(String(10), nullable=False, default="outbound")
     body: Mapped[str] = mapped_column(String(1600), nullable=False)
     twilio_message_sid: Mapped[str | None] = mapped_column(String(64))

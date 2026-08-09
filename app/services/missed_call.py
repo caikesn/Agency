@@ -2,6 +2,7 @@ import logging
 from datetime import UTC, datetime
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.messaging import missed_call_body
@@ -39,35 +40,73 @@ def handle_call_status(
 ) -> Call | None:
     """Record an inbound call and, when it was missed, send the follow-up SMS.
 
-    Idempotent on `call_sid`: Twilio retries will not produce a second text.
-    Returns None when the caller's number cannot be normalized (e.g. blocked
-    caller ID), since there is nowhere to text.
+    Idempotent on "did we already text for this call_sid", not on "does a Call
+    row exist for this call_sid": a Call row can exist without a text ever
+    having been sent (the SMS send failed, or an earlier non-terminal status
+    callback landed first), and such a call must still be eligible for the
+    text on a later callback. Returns None when the caller's number cannot be
+    normalized (e.g. blocked caller ID), since there is nowhere to text.
     """
-    already_handled = db.execute(
+    existing_call = db.execute(
         select(Call).where(Call.twilio_call_sid == call_sid)
     ).scalar_one_or_none()
-    if already_handled is not None:
-        logger.info("call_status_duplicate sid=%s status=%s", call_sid, call_status)
-        return already_handled
 
-    phone_number = normalize_phone(from_number)
-    if phone_number is None:
-        logger.warning("call_status_unusable_number sid=%s from=%r", call_sid, from_number)
-        return None
+    if existing_call is not None:
+        existing_message = db.execute(
+            select(Message).where(Message.call_id == existing_call.id)
+        ).scalar_one_or_none()
+        if existing_message is not None:
+            logger.info("call_status_duplicate sid=%s status=%s", call_sid, call_status)
+            return existing_call
 
-    client = _find_or_create_client(db, broker, phone_number)
+        # A Call row exists but no text was ever sent for it (send failure,
+        # or an earlier non-terminal callback). Update it and fall through so
+        # a genuinely missed call still gets its follow-up text.
+        logger.info(
+            "call_status_retry sid=%s previous_status=%s new_status=%s",
+            call_sid,
+            existing_call.status,
+            call_status,
+        )
+        client = db.get(Client, existing_call.client_id)
+        assert client is not None
+        phone_number = existing_call.from_number
+        existing_call.status = call_status
+        existing_call.ended_at = datetime.now(UTC)
+        call = existing_call
+        db.flush()
+    else:
+        phone_number = normalize_phone(from_number)
+        if phone_number is None:
+            logger.warning("call_status_unusable_number sid=%s from=%r", call_sid, from_number)
+            return None
+
+        client = _find_or_create_client(db, broker, phone_number)
+
+        call = Call(
+            broker_id=broker.id,
+            client_id=client.id,
+            twilio_call_sid=call_sid,
+            from_number=phone_number,
+            status=call_status,
+            ended_at=datetime.now(UTC),
+        )
+        db.add(call)
+        try:
+            db.flush()
+        except IntegrityError:
+            # Concurrent callback for the same call_sid won the race and
+            # committed between our existence check and our insert.
+            db.rollback()
+            raced_call = db.execute(
+                select(Call).where(Call.twilio_call_sid == call_sid)
+            ).scalar_one_or_none()
+            if raced_call is None:
+                raise
+            logger.info("call_status_race_detected sid=%s", call_sid)
+            return raced_call
+
     is_missed = call_status in MISSED_STATUSES
-
-    call = Call(
-        broker_id=broker.id,
-        client_id=client.id,
-        twilio_call_sid=call_sid,
-        from_number=phone_number,
-        status=call_status,
-        ended_at=datetime.now(UTC),
-    )
-    db.add(call)
-    db.flush()
 
     # Compliance audit trail: this text exists only because of this call.
     logger.info(

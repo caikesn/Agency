@@ -103,3 +103,71 @@ def test_sms_failure_still_records_the_call(db: Session, broker: Broker, sms) ->
 
     assert db.execute(select(Call)).scalar_one().status == "no-answer"
     assert db.execute(select(Message)).scalars().all() == []
+
+
+def test_retry_after_sms_failure_sends_text_on_next_callback(
+    db: Session, broker: Broker, sms
+) -> None:
+    sms.fail = True
+    handle_call_status(
+        db, sms, broker=broker, call_sid="CA7", from_number="+15551234567", call_status="no-answer"
+    )
+
+    assert sms.sent == []
+    assert db.execute(select(Message)).scalars().all() == []
+    calls_after_failure = db.execute(select(Call)).scalars().all()
+    assert len(calls_after_failure) == 1
+    assert calls_after_failure[0].status == "no-answer"
+
+    sms.fail = False
+    handle_call_status(
+        db, sms, broker=broker, call_sid="CA7", from_number="+15551234567", call_status="no-answer"
+    )
+
+    assert len(sms.sent) == 1
+    calls = db.execute(select(Call)).scalars().all()
+    assert len(calls) == 1
+    messages = db.execute(select(Message)).scalars().all()
+    assert len(messages) == 1
+    assert messages[0].call_id == calls[0].id
+
+
+def test_non_missed_callback_then_missed_callback_sends_exactly_one_text(
+    db: Session, broker: Broker, sms
+) -> None:
+    handle_call_status(
+        db, sms, broker=broker, call_sid="CA8", from_number="+15551234567", call_status="ringing"
+    )
+
+    assert sms.sent == []
+    assert db.execute(select(Message)).scalars().all() == []
+
+    handle_call_status(
+        db, sms, broker=broker, call_sid="CA8", from_number="+15551234567", call_status="no-answer"
+    )
+
+    assert len(sms.sent) == 1
+    calls = db.execute(select(Call)).scalars().all()
+    assert len(calls) == 1
+    assert calls[0].status == "no-answer"
+    messages = db.execute(select(Message)).scalars().all()
+    assert len(messages) == 1
+    assert messages[0].call_id == calls[0].id
+
+
+def test_duplicate_after_successful_send_still_suppresses_second_text(
+    db: Session, broker: Broker, sms
+) -> None:
+    for _ in range(2):
+        handle_call_status(
+            db,
+            sms,
+            broker=broker,
+            call_sid="CA9",
+            from_number="+15551234567",
+            call_status="no-answer",
+        )
+
+    assert len(sms.sent) == 1
+    assert len(db.execute(select(Call)).scalars().all()) == 1
+    assert len(db.execute(select(Message)).scalars().all()) == 1

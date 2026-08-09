@@ -20,3 +20,14 @@ def test_rejects_a_tampered_body() -> None:
 
 def test_rejects_a_missing_signature() -> None:
     assert is_valid_twilio_signature(AUTH_TOKEN, None, URL, FORM) is False
+
+
+def test_rejects_an_empty_auth_token_even_with_a_signature_valid_for_that_key() -> None:
+    """An empty token's HMAC key is public knowledge; it must never authenticate anything."""
+    signature = RequestValidator("").compute_signature(URL, FORM)
+    assert is_valid_twilio_signature("", signature, URL, FORM) is False
+
+
+def test_rejects_a_whitespace_only_auth_token() -> None:
+    signature = RequestValidator("   ").compute_signature(URL, FORM)
+    assert is_valid_twilio_signature("   ", signature, URL, FORM) is False

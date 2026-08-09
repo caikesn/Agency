@@ -18,8 +18,13 @@ router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
 def _validation_url(request: Request, settings: Settings) -> str:
     """The URL Twilio signed. Behind a proxy the public base URL must be used."""
+    query = f"?{request.url.query}" if request.url.query else ""
     if settings.public_base_url:
-        return f"{settings.public_base_url.rstrip('/')}{request.url.path}"
+        return f"{settings.public_base_url.rstrip('/')}{request.url.path}{query}"
+    logger.warning(
+        "public_base_url_unset falling back to request.url; set PUBLIC_BASE_URL or "
+        "signature validation may fail behind a proxy"
+    )
     return str(request.url)
 
 
@@ -30,6 +35,13 @@ async def call_status(
     sender: SmsSender = Depends(get_sms_sender),
     settings: Settings = Depends(get_settings),
 ) -> Response:
+    if not settings.twilio_auth_token or not settings.twilio_auth_token.strip():
+        logger.error(
+            "twilio_auth_token_unset TWILIO_AUTH_TOKEN environment variable is not set; "
+            "refusing all Twilio webhook requests"
+        )
+        raise HTTPException(status_code=403, detail="Twilio auth token is not configured")
+
     form = {key: str(value) for key, value in (await request.form()).items()}
     signature = request.headers.get("X-Twilio-Signature")
 

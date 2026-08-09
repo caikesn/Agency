@@ -15,6 +15,10 @@ def is_valid_twilio_signature(
     """Validate the X-Twilio-Signature header against the request URL and body."""
     if not signature:
         return False
+    if not auth_token or not auth_token.strip():
+        # A validator with no key can never authenticate anything: HMAC-SHA1 keyed on ""
+        # is public knowledge, so an empty token must never be treated as valid.
+        return False
     return RequestValidator(auth_token).validate(url, form, signature)
 
 

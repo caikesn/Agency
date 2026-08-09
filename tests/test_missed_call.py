@@ -1,0 +1,105 @@
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models import Broker, Call, Client, Message
+from app.services.missed_call import handle_call_status
+
+
+def test_missed_call_from_unknown_number_creates_client_and_sends_generic_sms(
+    db: Session, broker: Broker, sms
+) -> None:
+    call = handle_call_status(
+        db,
+        sms,
+        broker=broker,
+        call_sid="CA1",
+        from_number="(555) 123-4567",
+        call_status="no-answer",
+    )
+
+    client = db.execute(select(Client)).scalar_one()
+    assert client.phone_number == "+15551234567"
+    assert client.source == "inbound_call"
+    assert client.full_name is None
+
+    to, body = sms.sent[0]
+    assert to == "+15551234567"
+    assert "Hi " not in body
+    assert "Acme Insurance" in body
+    assert body.endswith("Reply STOP to opt out.")
+
+    message = db.execute(select(Message)).scalar_one()
+    assert message.call_id == call.id
+    assert message.client_id == client.id
+    assert message.direction == "outbound"
+    assert message.twilio_message_sid is not None
+
+
+def test_missed_call_from_known_client_personalizes_and_reuses_client(
+    db: Session, broker: Broker, sms
+) -> None:
+    db.add(
+        Client(
+            broker_id=broker.id,
+            full_name="Dana Reyes",
+            phone_number="+15551234567",
+            source="csv_import",
+        )
+    )
+    db.commit()
+
+    handle_call_status(
+        db, sms, broker=broker, call_sid="CA2", from_number="+15551234567", call_status="busy"
+    )
+
+    assert len(db.execute(select(Client)).scalars().all()) == 1
+    assert sms.sent[0][1].startswith("Hi Dana,")
+
+
+def test_completed_call_is_logged_but_no_sms_is_sent(db: Session, broker: Broker, sms) -> None:
+    handle_call_status(
+        db, sms, broker=broker, call_sid="CA3", from_number="+15551234567", call_status="completed"
+    )
+
+    assert sms.sent == []
+    assert db.execute(select(Message)).scalars().all() == []
+    assert db.execute(select(Call)).scalar_one().status == "completed"
+
+
+def test_duplicate_webhook_for_same_call_sid_sends_only_one_sms(
+    db: Session, broker: Broker, sms
+) -> None:
+    for _ in range(2):
+        handle_call_status(
+            db,
+            sms,
+            broker=broker,
+            call_sid="CA4",
+            from_number="+15551234567",
+            call_status="no-answer",
+        )
+
+    assert len(sms.sent) == 1
+    assert len(db.execute(select(Call)).scalars().all()) == 1
+    assert len(db.execute(select(Message)).scalars().all()) == 1
+
+
+def test_unusable_from_number_is_skipped(db: Session, broker: Broker, sms) -> None:
+    assert (
+        handle_call_status(
+            db, sms, broker=broker, call_sid="CA5", from_number="anonymous", call_status="no-answer"
+        )
+        is None
+    )
+    assert sms.sent == []
+
+
+def test_sms_failure_still_records_the_call(db: Session, broker: Broker, sms) -> None:
+    sms.fail = True
+
+    handle_call_status(
+        db, sms, broker=broker, call_sid="CA6", from_number="+15551234567", call_status="no-answer"
+    )
+
+    assert db.execute(select(Call)).scalar_one().status == "no-answer"
+    assert db.execute(select(Message)).scalars().all() == []

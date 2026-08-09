@@ -1,0 +1,107 @@
+import logging
+from datetime import UTC, datetime
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.messaging import missed_call_body
+from app.models import Broker, Call, Client, Message
+from app.phone import normalize_phone
+from app.twilio_client import SmsSender
+
+logger = logging.getLogger(__name__)
+
+MISSED_STATUSES = frozenset({"no-answer", "busy", "failed", "canceled"})
+
+
+def _find_or_create_client(db: Session, broker: Broker, phone_number: str) -> Client:
+    existing = db.execute(
+        select(Client).where(Client.broker_id == broker.id, Client.phone_number == phone_number)
+    ).scalar_one_or_none()
+    if existing is not None:
+        return existing
+
+    client = Client(broker_id=broker.id, phone_number=phone_number, source="inbound_call")
+    db.add(client)
+    db.flush()
+    logger.info("client_created broker=%s phone=%s source=inbound_call", broker.id, phone_number)
+    return client
+
+
+def handle_call_status(
+    db: Session,
+    sender: SmsSender,
+    *,
+    broker: Broker,
+    call_sid: str,
+    from_number: str,
+    call_status: str,
+) -> Call | None:
+    """Record an inbound call and, when it was missed, send the follow-up SMS.
+
+    Idempotent on `call_sid`: Twilio retries will not produce a second text.
+    Returns None when the caller's number cannot be normalized (e.g. blocked
+    caller ID), since there is nowhere to text.
+    """
+    already_handled = db.execute(
+        select(Call).where(Call.twilio_call_sid == call_sid)
+    ).scalar_one_or_none()
+    if already_handled is not None:
+        logger.info("call_status_duplicate sid=%s status=%s", call_sid, call_status)
+        return already_handled
+
+    phone_number = normalize_phone(from_number)
+    if phone_number is None:
+        logger.warning("call_status_unusable_number sid=%s from=%r", call_sid, from_number)
+        return None
+
+    client = _find_or_create_client(db, broker, phone_number)
+    is_missed = call_status in MISSED_STATUSES
+
+    call = Call(
+        broker_id=broker.id,
+        client_id=client.id,
+        twilio_call_sid=call_sid,
+        from_number=phone_number,
+        status=call_status,
+        ended_at=datetime.now(UTC),
+    )
+    db.add(call)
+    db.flush()
+
+    # Compliance audit trail: this text exists only because of this call.
+    logger.info(
+        "call_status_received sid=%s broker=%s client=%s status=%s missed=%s matched=%s",
+        call_sid,
+        broker.id,
+        client.id,
+        call_status,
+        is_missed,
+        client.source != "inbound_call",
+    )
+
+    if not is_missed:
+        db.commit()
+        return call
+
+    body = missed_call_body(broker.name, client.full_name)
+    try:
+        message_sid = sender.send(phone_number, body)
+    except Exception:
+        logger.exception("sms_send_failed sid=%s to=%s", call_sid, phone_number)
+        db.commit()
+        return call
+
+    db.add(
+        Message(
+            broker_id=broker.id,
+            client_id=client.id,
+            call_id=call.id,
+            direction="outbound",
+            body=body,
+            twilio_message_sid=message_sid,
+        )
+    )
+    db.commit()
+    logger.info("missed_call_text_sent sid=%s message_sid=%s", call_sid, message_sid)
+    return call

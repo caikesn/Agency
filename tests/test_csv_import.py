@@ -160,3 +160,41 @@ def test_policy_type_matches_case_and_whitespace_insensitively(
     policies = db.execute(select(Policy)).scalars().all()
     assert len(policies) == 1
     assert policies[0].renewal_date == date(2026, 10, 15)
+
+
+def test_unreadable_premium_is_reported_and_the_policy_still_imports(
+    db: Session, broker: Broker
+) -> None:
+    csv_text = (
+        "full_name,phone,policy_type,renewal_date,premium\n"
+        "Dana Reyes,5551234567,auto,2026-09-01,call for quote\n"
+    )
+
+    result = import_policies_csv(db, broker, csv_text)
+
+    assert result.policies_created == 1
+    assert result.errors == ["row 2: unreadable premium 'call for quote', left blank"]
+    assert db.execute(select(Policy)).scalar_one().premium_amount is None
+
+
+def test_blank_premium_is_not_reported_as_an_error(db: Session, broker: Broker) -> None:
+    csv_text = (
+        "full_name,phone,policy_type,renewal_date,premium\n"
+        "Dana Reyes,5551234567,auto,2026-09-01,\n"
+    )
+
+    assert import_policies_csv(db, broker, csv_text).errors == []
+
+
+def test_phone_with_an_extension_is_rejected_not_silently_mangled(
+    db: Session, broker: Broker
+) -> None:
+    csv_text = (
+        "full_name,phone,policy_type,renewal_date\n"
+        "Dana Reyes,555-123-4567 ext 89,auto,2026-09-01\n"
+    )
+
+    result = import_policies_csv(db, broker, csv_text)
+
+    assert result.clients_created == 0
+    assert result.errors == ["row 2: unusable phone number"]

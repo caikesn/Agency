@@ -198,3 +198,38 @@ def test_concurrent_message_insert_race_returns_call_without_second_send(
     assert len(sms.sent) == 1
     assert len(db.execute(select(Call)).scalars().all()) == 1
     assert len(db.execute(select(Message)).scalars().all()) == 1
+
+
+def test_audit_log_marks_a_repeat_caller_as_matched(
+    db: Session, broker: Broker, sms, caplog
+) -> None:
+    """A second call from the same number is a known contact, even though the
+    client's `source` still reads "inbound_call" from the first one."""
+    handle_call_status(
+        db, sms, broker=broker, call_sid="CA1", from_number="+15551234567",
+        call_status="no-answer",
+    )
+
+    with caplog.at_level("INFO", logger="app.services.missed_call"):
+        handle_call_status(
+            db, sms, broker=broker, call_sid="CA2", from_number="+15551234567",
+            call_status="no-answer",
+        )
+
+    audit = [r.getMessage() for r in caplog.records if "call_status_received" in r.getMessage()]
+    assert len(audit) == 1
+    assert "matched=True" in audit[0]
+
+
+def test_audit_log_marks_a_first_time_caller_as_unmatched(
+    db: Session, broker: Broker, sms, caplog
+) -> None:
+    with caplog.at_level("INFO", logger="app.services.missed_call"):
+        handle_call_status(
+            db, sms, broker=broker, call_sid="CA1", from_number="+15559998888",
+            call_status="no-answer",
+        )
+
+    audit = [r.getMessage() for r in caplog.records if "call_status_received" in r.getMessage()]
+    assert len(audit) == 1
+    assert "matched=False" in audit[0]

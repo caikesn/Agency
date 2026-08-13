@@ -150,7 +150,15 @@ def import_policies_csv(db: Session, broker: Broker, csv_text: str) -> ImportRes
             )
         ).scalar_one_or_none()
 
-        premium = _parse_premium(cell(row, "premium_amount"))
+        raw_premium = cell(row, "premium_amount")
+        premium = _parse_premium(raw_premium)
+        if raw_premium and premium is None:
+            # Not fatal - the policy still imports, but say so rather than
+            # letting the broker assume a blank premium came from the CSV.
+            result.errors.append(
+                f"row {row_number}: unreadable premium {raw_premium!r}, left blank"
+            )
+
         if policy is None:
             db.add(
                 Policy(

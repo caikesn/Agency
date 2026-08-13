@@ -22,18 +22,25 @@ def _already_texted(db: Session, call_id: str) -> bool:
     )
 
 
-def _find_or_create_client(db: Session, broker: Broker, phone_number: str) -> Client:
+def _find_or_create_client(
+    db: Session, broker: Broker, phone_number: str
+) -> tuple[Client, bool]:
+    """Return the broker's client for this number, and whether we just made it.
+
+    The caller needs the flag for the audit log: `source` can't stand in for it,
+    since a repeat caller keeps `source="inbound_call"` from their first call.
+    """
     existing = db.execute(
         select(Client).where(Client.broker_id == broker.id, Client.phone_number == phone_number)
     ).scalar_one_or_none()
     if existing is not None:
-        return existing
+        return existing, False
 
     client = Client(broker_id=broker.id, phone_number=phone_number, source="inbound_call")
     db.add(client)
     db.flush()
     logger.info("client_created broker=%s phone=%s source=inbound_call", broker.id, phone_number)
-    return client
+    return client, True
 
 
 def handle_call_status(
@@ -81,6 +88,8 @@ def handle_call_status(
         existing_call.status = call_status
         existing_call.ended_at = datetime.now(UTC)
         call = existing_call
+        # This callback didn't create the client; an earlier one did.
+        matched_known_client = True
         db.flush()
     else:
         phone_number = normalize_phone(from_number)
@@ -88,7 +97,8 @@ def handle_call_status(
             logger.warning("call_status_unusable_number sid=%s from=%r", call_sid, from_number)
             return None
 
-        client = _find_or_create_client(db, broker, phone_number)
+        client, created = _find_or_create_client(db, broker, phone_number)
+        matched_known_client = not created
 
         call = Call(
             broker_id=broker.id,
@@ -123,7 +133,7 @@ def handle_call_status(
         client.id,
         call_status,
         is_missed,
-        client.source != "inbound_call",
+        matched_known_client,
     )
 
     # Persist the call regardless of what happens next: the audit trail must

@@ -1,0 +1,49 @@
+services:
+  - type: web
+    name: broker-followup
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: TWILIO_PHONE_NUMBER
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: IMPORT_API_KEY
+        sync: false
+      - key: DASHBOARD_PASSWORD
+        sync: false
+      - key: RENEWAL_WINDOW_DAYS
+        value: "30"
+
+  # Render cron services are not on the free tier. If you'd rather not pay for
+  # this, drop the service and schedule the same POST from Supabase pg_cron or
+  # any external scheduler - the endpoint is idempotent, so extra runs are safe.
+  - type: cron
+    name: broker-renewal-scan
+    runtime: python
+    plan: starter
+    schedule: "0 12 * * *" # 12:00 UTC = 8am ET
+    buildCommand: pip install -r requirements.txt
+    startCommand: >
+      python -c "import os,urllib.request;
+      req=urllib.request.Request(os.environ['PUBLIC_BASE_URL'].rstrip('/')+'/jobs/renewal-scan',
+      method='POST', headers={'X-API-Key': os.environ['IMPORT_API_KEY']});
+      print(urllib.request.urlopen(req).read().decode())"
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: IMPORT_API_KEY
+        sync: false

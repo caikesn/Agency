@@ -91,3 +91,72 @@ def test_missing_required_column_is_a_single_error(db: Session, broker: Broker) 
 
     assert result.policies_created == 0
     assert any("policy_type" in error for error in result.errors)
+
+
+def test_blank_full_name_is_reported_and_row_is_skipped(db: Session, broker: Broker) -> None:
+    csv_text = "full_name,phone,policy_type,renewal_date\n,5551234567,auto,2026-09-01\n"
+
+    result = import_policies_csv(db, broker, csv_text)
+
+    assert result.clients_created == 0
+    assert result.policies_created == 0
+    assert len(result.errors) == 1
+    assert "row 2" in result.errors[0]
+    assert "full_name" in result.errors[0]
+    assert db.execute(select(Client)).scalar_one_or_none() is None
+
+
+def test_same_phone_different_policy_type_creates_two_policies_one_client(
+    db: Session, broker: Broker
+) -> None:
+    csv_text = (
+        "full_name,phone,policy_type,renewal_date\n"
+        "Dana Reyes,5551234567,auto,2026-09-01\n"
+        "Dana Reyes,5551234567,home,2026-10-01\n"
+    )
+
+    result = import_policies_csv(db, broker, csv_text)
+
+    assert result.clients_created == 1
+    assert result.clients_matched == 1
+    assert result.policies_created == 2
+    assert result.policies_updated == 0
+    assert len(db.execute(select(Client)).scalars().all()) == 1
+    assert len(db.execute(select(Policy)).scalars().all()) == 2
+
+
+def test_identical_rows_in_one_file_second_row_is_an_update(
+    db: Session, broker: Broker
+) -> None:
+    csv_text = (
+        "full_name,phone,policy_type,renewal_date\n"
+        "Dana Reyes,5551234567,auto,2026-09-01\n"
+        "Dana Reyes,5551234567,auto,2026-09-01\n"
+    )
+
+    result = import_policies_csv(db, broker, csv_text)
+
+    assert result.clients_created == 1
+    assert result.clients_matched == 1
+    assert result.policies_created == 1
+    assert result.policies_updated == 1
+    assert len(db.execute(select(Client)).scalars().all()) == 1
+    assert len(db.execute(select(Policy)).scalars().all()) == 1
+
+
+def test_policy_type_matches_case_and_whitespace_insensitively(
+    db: Session, broker: Broker
+) -> None:
+    csv_text = (
+        "full_name,phone,policy_type,renewal_date\n"
+        "Dana Reyes,5551234567,auto,2026-09-01\n"
+        "Dana Reyes,5551234567,  Auto ,2026-10-15\n"
+    )
+
+    result = import_policies_csv(db, broker, csv_text)
+
+    assert result.policies_created == 1
+    assert result.policies_updated == 1
+    policies = db.execute(select(Policy)).scalars().all()
+    assert len(policies) == 1
+    assert policies[0].renewal_date == date(2026, 10, 15)

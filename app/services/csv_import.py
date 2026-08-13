@@ -105,6 +105,9 @@ def import_policies_csv(db: Session, broker: Broker, csv_text: str) -> ImportRes
         policy_type = cell(row, "policy_type").lower()
         renewal_date = _parse_date(cell(row, "renewal_date"))
 
+        if not full_name:
+            result.errors.append(f"row {row_number}: missing full_name")
+            continue
         if phone_number is None:
             result.errors.append(f"row {row_number}: unusable phone number")
             continue

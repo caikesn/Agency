@@ -13,6 +13,10 @@ router = APIRouter(prefix="/import", tags=["import"], dependencies=[Depends(requ
 
 @router.post("/policies")
 async def import_policies(
+    # NOTE: any holder of the shared IMPORT_API_KEY can import for any
+    # broker_id — there is no per-broker ownership check. Acceptable for
+    # the pilot (operator-run imports, 1-3 brokers); per-broker keys are
+    # required before this endpoint is exposed to brokers directly.
     broker_id: str,
     file: UploadFile = File(...),
     db: Session = Depends(get_db),

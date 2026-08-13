@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     renewal_window_days: int = 30
     public_base_url: str = ""
     import_api_key: str = ""
+    dashboard_password: str = ""
 
 
 @lru_cache

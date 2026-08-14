@@ -25,12 +25,49 @@ Change the scheme to `postgresql+psycopg://` and substitute your database passwo
 
 Apply the schema by pasting [`sql/schema.sql`](sql/schema.sql) into the Supabase SQL editor.
 
-Add the pilot broker (phone number in E.164, matching the Twilio number):
+Add the pilot broker — the phone number must be the Twilio number, since that's
+how an incoming webhook is matched to a broker:
+
+```bash
+.venv/Scripts/python -m scripts.create_broker "Acme Insurance" +15550001111
+```
+
+It prints the broker id you'll need for imports. Re-running is safe: it returns
+the existing id rather than creating a duplicate. The equivalent SQL, if you'd
+rather do it in the Supabase editor:
 
 ```sql
 insert into brokers (id, name, phone_number, timezone)
 values (gen_random_uuid()::text, 'Acme Insurance', '+15550001111', 'America/New_York');
 ```
+
+## Try it locally in five minutes
+
+No Twilio or Supabase account needed — SQLite is the default database, and the
+renewal half of the product doesn't touch Twilio at all.
+
+```bash
+export DATABASE_URL="sqlite+pysqlite:///./local.db"
+export IMPORT_API_KEY="local-key"
+export DASHBOARD_PASSWORD="local-pw"
+
+BROKER=$(.venv/Scripts/python -m scripts.create_broker "Acme Insurance" +15550001111 | tail -1)
+.venv/Scripts/python -m scripts.import_csv "$BROKER" sample_data/policies_sample.csv
+.venv/Scripts/python -m uvicorn app.main:app --port 8000
+```
+
+Then in another terminal:
+
+```bash
+curl -X POST localhost:8000/jobs/renewal-scan -H "X-API-Key: local-key"
+```
+
+Open http://localhost:8000/ and log in with any username and `local-pw`. Only
+policies renewing inside the next 30 days appear — edit the renewal dates in
+`sample_data/policies_sample.csv` and re-import to see that change.
+
+The missed-call half can't be exercised this way; it needs a real inbound call.
+See **Deploy** below.
 
 ## Run
 

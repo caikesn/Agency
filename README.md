@@ -66,8 +66,49 @@ Open http://localhost:8000/ and log in with any username and `local-pw`. Only
 policies renewing inside the next 30 days appear — edit the renewal dates in
 `sample_data/policies_sample.csv` and re-import to see that change.
 
-The missed-call half can't be exercised this way; it needs a real inbound call.
-See **Deploy** below.
+## Rehearsing the missed-call flow (no Twilio account)
+
+`SMS_DRY_RUN=true` swaps the Twilio client for one that logs the text instead of
+sending it, and `scripts.simulate_call` posts a correctly-signed fake webhook.
+Together they exercise the real signature check, broker lookup, client matching,
+and message template — everything except Twilio itself.
+
+```bash
+export DATABASE_URL="sqlite+pysqlite:///./local.db"
+export TWILIO_AUTH_TOKEN="local-token"   # any value; the script signs with it
+export SMS_DRY_RUN="true"
+export DASHBOARD_PASSWORD="local-pw"
+
+.venv/Scripts/python -m scripts.create_broker "Acme Insurance" +15550001111
+.venv/Scripts/python -m uvicorn app.main:app --port 8000
+```
+
+In another terminal — the first argument is the broker's number, the second is
+the caller:
+
+```bash
+.venv/Scripts/python -m scripts.simulate_call +15550001111 +15557654321 no-answer
+```
+
+The server log then shows the text that would have gone out:
+
+```
+sms_dry_run NOT SENT to=+15557654321 body="Sorry we missed your call - this is
+Acme Insurance. Reply to this text and we'll get right back to you. Reply STOP
+to opt out."
+```
+
+Worth trying: pass `completed` instead of `no-answer` (no text — only missed
+calls trigger one); import the sample CSV first and call from `+15551234567`
+(the text becomes "Hi Dana, ..." because the number matches a known client);
+re-run the same command twice (the second is a new CallSid, so it texts again —
+but a genuine Twilio retry of the *same* CallSid is suppressed).
+
+**Dry run is a rehearsal, not proof.** It cannot tell you whether your Twilio
+console is wired to the webhook, whether the number can send SMS, or whether the
+message actually arrives. Only the live ring-out test in **Deploy** can.
+`SMS_DRY_RUN` logs at WARNING on every send so a deploy left in dry-run mode is
+obvious in the logs — but check it's unset before going live.
 
 ## Run
 

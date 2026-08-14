@@ -35,7 +35,7 @@ async def call_status(
     sender: SmsSender = Depends(get_sms_sender),
     settings: Settings = Depends(get_settings),
 ) -> Response:
-    if not settings.twilio_auth_token or not settings.twilio_auth_token.strip():
+    if not settings.twilio_auth_token.strip():
         logger.error(
             "twilio_auth_token_unset TWILIO_AUTH_TOKEN environment variable is not set; "
             "refusing all Twilio webhook requests"

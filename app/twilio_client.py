@@ -1,5 +1,6 @@
 import logging
 from typing import Protocol
+from uuid import uuid4
 
 from twilio.request_validator import RequestValidator
 from twilio.rest import Client as TwilioRestClient
@@ -39,8 +40,23 @@ class TwilioSmsSender:
         return message.sid
 
 
+class DryRunSmsSender:
+    """Logs what would have been sent. Never contacts Twilio.
+
+    Every send logs at WARNING, not INFO, so a deploy left in dry-run mode is
+    loud in the logs rather than silently swallowing every follow-up text.
+    """
+
+    def send(self, to: str, body: str) -> str | None:
+        logger.warning("sms_dry_run NOT SENT to=%s body=%r", to, body)
+        return f"DRYRUN-{uuid4()}"
+
+
 def get_sms_sender() -> SmsSender:
     settings = get_settings()
+    if settings.sms_dry_run:
+        logger.warning("sms_dry_run_enabled outbound texts are logged, not sent")
+        return DryRunSmsSender()
     return TwilioSmsSender(
         settings.twilio_account_sid,
         settings.twilio_auth_token,

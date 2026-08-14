@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     import_api_key: str = ""
     dashboard_password: str = ""
 
+    # Log outbound texts instead of sending them. For rehearsing the missed-call
+    # flow without a Twilio account, spending money, or texting a real person.
+    sms_dry_run: bool = False
+
 
 @lru_cache
 def get_settings() -> Settings:
